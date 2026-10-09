@@ -122,7 +122,9 @@ def extract_text(path):
         text = "\n".join((pg.extract_text() or "") for pg in pypdf.PdfReader(path).pages)
     else:
         raise ValueError("Unsupported file type. Use PDF, DOCX or TXT.")
-    return text.replace("\r\n", "\n").replace("\r", "\n").replace("\x00", "")
+    # NFC: slovo sa kvačicom koje je u fajlu rastavljeno na "c" + kvačicu spaja se u jedno slovo (č),
+    # da pretraga radi. Novi redovi se ujednačavaju.
+    return unicodedata.normalize("NFC", text.replace("\r\n", "\n").replace("\r", "\n").replace("\x00", ""))
 
 
 # Učitava listu sačuvanih zakona i pravilnika (prazna lista ako fajl ne postoji).
@@ -572,7 +574,7 @@ class App(tk.Tk):
         now = datetime.now().strftime("%Y-%m-%d %H:%M")
         shown = 0
         for r in self.data["reminders"]:
-            if not r.get("fired") and f'{r["date"]} {r["time"]}' <= now:
+            if not r.get("fired") and not r.get("done") and f'{r["date"]} {r["time"]}' <= now:
                 r["fired"] = True
                 self.show_reminder(r, shown)
                 shown += 1
@@ -609,8 +611,16 @@ class App(tk.Tk):
             self.refresh_reminder_window()
             w.destroy()
 
+        # "Mark as done": podsjetnik je urađen i dobija kvačicu u listi podsjetnika
+        def mark_done():
+            r["done"] = True
+            self.save()
+            self.refresh_reminder_window()
+            w.destroy()
+
         self.btn(row, "Remind me in 10 min", snooze, "#ffe6bb")
-        self.btn(row, "OK ✓", w.destroy, "#cde9dc")
+        self.btn(row, "Mark as done", mark_done, "#cde9dc")
+        self.btn(row, "OK ✓", w.destroy, "#f0d9ef")
         w.update_idletasks()
         x = w.winfo_screenwidth() - w.winfo_reqwidth() - 30
         y = w.winfo_screenheight() - w.winfo_reqheight() - 90 - 40 * (n % 5)
@@ -782,7 +792,7 @@ class App(tk.Tk):
             "type": tk.StringVar(value=e.get("type", list(self.data["types"])[0])),
         }
         # Prozor je velik i može se razvlačiti; polje za bilješke zauzima sav slobodan prostor
-        w.geometry("780x760")
+        w.geometry("780x790")
         w.minsize(560, 560)
         w.columnconfigure(1, weight=1)
         w.rowconfigure(8, weight=1)
@@ -867,6 +877,10 @@ class App(tk.Tk):
         notes.pack(side="left", fill="both", expand=True)
         sb.config(command=notes.yview)
         notes.insert("1.0", e.get("notes", ""))
+        # Dugmad sa slovima š đ č ć ž ispod bilješki (ubacuju slovo u polje u kojem ste zadnje pisali)
+        target = [notes]
+        self.track_focus(w, target)
+        self.letters_bar(w, target).grid(row=9, column=0, columnspan=2, sticky="w", pady=(6, 0))
 
         # Klik na "Done ✓": provjeri unos, sačuvaj ga i osvježi listu
         def ok():
@@ -896,10 +910,33 @@ class App(tk.Tk):
 
         # Dugme "Done ✓" (i taster Enter)
         bf = tk.Frame(w, bg=BG)
-        bf.grid(row=9, column=0, columnspan=2, sticky="e", pady=(10, 0))
+        bf.grid(row=10, column=0, columnspan=2, sticky="e", pady=(10, 0))
         self.btn(bf, "Done ✓", ok, "#cde9dc")
         w.bind("<Return>", lambda ev: ok() if ev.widget is not notes else None)
         w.bind("<Control-Return>", lambda ev: ok())  # Ctrl+Enter čuva i dok pišete bilješke
+
+    # Pamti u koje polje (Entry ili Text) je zadnje kliknuto u prozoru w; to polje primaju dugmad sa slovima.
+    # target je lista sa jednim elementom (polje u koje se ubacuje slovo).
+    def track_focus(self, w, target):
+        def on_focus(ev):
+            if isinstance(ev.widget, (tk.Entry, tk.Text)):
+                target[0] = ev.widget
+        w.bind("<FocusIn>", on_focus)
+
+    # Red malih dugmadi sa slovima š đ č ć ž (i velikim). Klik ubacuje slovo u polje u kojem ste zadnje pisali.
+    # Radi bez obzira na tastaturu: korisno ako Windows tastatura nema ta slova (npr. engleski raspored).
+    def letters_bar(self, parent, target):
+        bar = tk.Frame(parent, bg=BG)
+        tk.Label(bar, text="Letters:", bg=BG, fg=TEXT, font=("Segoe UI", 9)).pack(side="left", padx=(0, 6))
+        for ch in "šđčćžŠĐČĆŽ":
+            def put(ch=ch):
+                field = target[0]
+                if field is not None:
+                    field.insert("insert", ch)
+                    field.focus_set()
+            tk.Button(bar, text=ch, command=put, bg="#f0d9ef", fg=TEXT, bd=0, width=2, cursor="hand2",
+                      font=("Segoe UI", 11, "bold"), activebackground=SEL).pack(side="left", padx=2)
+        return bar
 
     # Mali prozor za novi status osobe (npr. "Psychologist"): ime + da li se za njega upisuju razred
     # i odjeljenje. Poslije dodavanja poziva on_done(ime); parent je prozor iz kojeg je otvoren.
@@ -1088,20 +1125,23 @@ class ReminderWindow(tk.Toplevel):
         self.configure(bg=BG)
         tk.Label(self, text="🔔 Reminders", bg=BG, fg=TEXT, font=("Segoe UI", 18, "bold")).pack(pady=(12, 2))
         tk.Label(self, bg=BG, fg=TEXT, text="When the time comes, a small window pops up on the screen. "
-                 "The app must be open (it can be minimized).").pack()
+                 "The app must be open (it can be minimized).\n"
+                 "Finished something early? Click the box in the first column to tick it - it will not pop up.").pack()
         bar = tk.Frame(self, bg=BG)
         bar.pack(fill="x", padx=14, pady=8)
         app.btn(bar, "+ Add reminder", lambda: self.edit(None), "#cde9dc")
+        app.btn(bar, "✓ Mark done / undo", self.toggle_selected, "#f0d9ef")
         app.btn(bar, "Delete", self.delete, "#fcdce1")
-        cols = ("when", "title", "notes", "status")
+        cols = ("check", "when", "title", "notes", "status")
         self.tree = ttk.Treeview(self, columns=cols, show="headings", selectmode="browse")
-        for c, t, w in zip(cols, ("When", "Reminder", "Notes", "Status"), (140, 220, 300, 80)):
+        for c, t, w in zip(cols, ("✓", "When", "Reminder", "Notes", "Status"), (40, 140, 210, 290, 80)):
             self.tree.heading(c, text=t)
             self.tree.column(c, width=w, anchor="w")
-        self.tree.tag_configure("wait", background="#ffe6bb")   # čeka da dođe vrijeme
-        self.tree.tag_configure("done", foreground="#b8a3af")   # već prikazan
+        self.tree.tag_configure("waiting", background="#ffe6bb")   # čeka da dođe vrijeme
+        self.tree.tag_configure("done", foreground="#b8a3af")      # urađen (sivo)
         self.tree.pack(fill="both", expand=True, padx=14, pady=(0, 14))
-        self.tree.bind("<Double-1>", lambda e: self.edit(self.selected()))
+        self.tree.bind("<Button-1>", self.on_click)    # klik na kvadratić = urađeno / nije urađeno
+        self.tree.bind("<Double-1>", self.on_double)   # dvoklik = izmjena
         self.refresh()
 
     # Ponovo puni tabelu (poredano po datumu i vremenu).
@@ -1112,9 +1152,38 @@ class ReminderWindow(tk.Toplevel):
             note = " ".join(r.get("notes", "").split())
             if len(note) > 60:
                 note = note[:60] + "…"
-            self.tree.insert("", "end", iid=str(i), tags=("done" if r.get("fired") else "wait",),
-                             values=(f'{fmt_date(r["date"])} {r["time"]}', r["title"], note,
-                                     "shown" if r.get("fired") else "waiting"))
+            done = bool(r.get("done"))
+            status = "done" if done else ("shown" if r.get("fired") else "waiting")
+            self.tree.insert("", "end", iid=str(i), tags=(status,),
+                             values=("☑" if done else "☐", f'{fmt_date(r["date"])} {r["time"]}',
+                                     r["title"], note, status))
+
+    # Označi / skini kvačicu "urađeno" na podsjetniku (urađeni podsjetnici se ne prikazuju na ekranu).
+    def toggle(self, i):
+        r = self.app.data["reminders"][i]
+        r["done"] = not r.get("done")
+        self.app.save()
+        self.refresh()
+        self.tree.selection_set(str(i))
+
+    # Dugme "✓ Mark done / undo": isto za označeni podsjetnik.
+    def toggle_selected(self):
+        i = self.selected()
+        if i is not None:
+            self.toggle(i)
+
+    # Klik na kvadratić u prvoj koloni označava podsjetnik kao urađen (ili vraća nazad).
+    def on_click(self, ev):
+        if self.tree.identify_region(ev.x, ev.y) == "cell" and self.tree.identify_column(ev.x) == "#1":
+            row = self.tree.identify_row(ev.y)
+            if row:
+                self.toggle(int(row))
+                return "break"
+
+    # Dvoklik otvara izmjenu (osim na kvadratiću, da se ne otvori slučajno).
+    def on_double(self, ev):
+        if self.tree.identify_column(ev.x) != "#1":
+            self.edit(self.selected())
 
     # Redni broj označenog podsjetnika (ili None).
     def selected(self):
@@ -1133,14 +1202,15 @@ class ReminderWindow(tk.Toplevel):
     def edit(self, idx):
         r = self.app.data["reminders"][idx] if idx is not None else {}
         w = self.app.popup("Edit reminder" if r else "New reminder")
-        w.geometry("640x520")
+        w.geometry("640x560")
         w.minsize(480, 400)
         w.columnconfigure(1, weight=1)
         w.rowconfigure(3, weight=1)
         soon = datetime.now() + timedelta(hours=1)   # početno: za sat vremena, na puni sat
         v = {"title": tk.StringVar(value=r.get("title", "")),
              "date": tk.StringVar(value=r.get("date", soon.strftime("%Y-%m-%d"))),
-             "time": tk.StringVar(value=r.get("time", soon.strftime("%H:00")))}
+             "time": tk.StringVar(value=r.get("time", soon.strftime("%H:00"))),
+             "done": tk.BooleanVar(value=bool(r.get("done")))}
         for n, (label, key) in enumerate([("Reminder", "title"), ("Date (YYYY-MM-DD)", "date"),
                                           ("Time (HH:MM)", "time")]):
             tk.Label(w, text=label, bg=BG, fg=TEXT).grid(row=n, column=0, sticky="w", pady=4, padx=(0, 10))
@@ -1155,8 +1225,15 @@ class ReminderWindow(tk.Toplevel):
         notes.pack(side="left", fill="both", expand=True)
         sb.config(command=notes.yview)
         notes.insert("1.0", r.get("notes", ""))
+        # Kvačica: urađeno unaprijed – takav podsjetnik se neće prikazati na ekranu
+        tk.Checkbutton(w, text="Already done (it will not pop up)", variable=v["done"], bg=BG, fg=TEXT,
+                       activebackground=BG, selectcolor=CARD).grid(row=4, column=1, sticky="w", pady=4)
+        # Dugmad sa slovima š đ č ć ž (ubacuju slovo u polje u kojem ste zadnje pisali)
+        target = [notes]
+        self.app.track_focus(w, target)
+        self.app.letters_bar(w, target).grid(row=5, column=0, columnspan=2, sticky="w", pady=(6, 0))
 
-        # Klik na "Done ✓": provjeri unos i sačuvaj podsjetnik (uvijek se ponovo "naoruža")
+        # Klik na "Save ✓": provjeri unos i sačuvaj podsjetnik (ponovo se "naoruža", osim ako je urađen)
         def ok():
             try:
                 when = datetime.strptime(v["date"].get().strip() + " " + v["time"].get().strip(),
@@ -1165,13 +1242,13 @@ class ReminderWindow(tk.Toplevel):
                 return messagebox.showerror("Oops", "Please use date YYYY-MM-DD and time HH:MM.", parent=w)
             if not v["title"].get().strip():
                 return messagebox.showerror("Oops", "Please write what you want to be reminded of.", parent=w)
-            if when < datetime.now() and not messagebox.askyesno(
+            if when < datetime.now() and not v["done"].get() and not messagebox.askyesno(
                     "Time has passed", "That time has already passed, so the reminder will pop up "
                     "right away. Save anyway?", parent=w):
                 return
             new = {"title": v["title"].get().strip(), "date": when.strftime("%Y-%m-%d"),
                    "time": when.strftime("%H:%M"), "notes": notes.get("1.0", "end").strip(),
-                   "fired": False}
+                   "fired": False, "done": v["done"].get()}
             if idx is None:
                 self.app.data["reminders"].append(new)
             else:
@@ -1181,8 +1258,8 @@ class ReminderWindow(tk.Toplevel):
             w.destroy()
 
         bf = tk.Frame(w, bg=BG)
-        bf.grid(row=4, column=0, columnspan=2, sticky="e", pady=(10, 0))
-        self.app.btn(bf, "Done ✓", ok, "#cde9dc")
+        bf.grid(row=6, column=0, columnspan=2, sticky="e", pady=(10, 0))
+        self.app.btn(bf, "Save ✓", ok, "#cde9dc")
         w.bind("<Return>", lambda ev: ok() if ev.widget is not notes else None)
         w.bind("<Control-Return>", lambda ev: ok())  # Ctrl+Enter čuva i dok pišete bilješke
 
