@@ -21,6 +21,25 @@
 # --- 1. UVOZ BIBLIOTEKA ---
 import json, os, re, sys, subprocess, unicodedata, zipfile
 import xml.etree.ElementTree as ET
+# --- WINDOWS HIGH-DPI / BLUR FIX ---
+# Mora se pokrenuti prije kreiranja prvog Tk prozora.
+# Na macOS/Linuxu se ništa ne mijenja.
+if sys.platform == "win32":
+    try:
+        # Windows 10+: najbolji režim za oštru Tkinter aplikaciju na skaliranju
+        # (125%, 150%, 175%, 200%) i na više monitora.
+        ctypes = __import__("ctypes")
+        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    except Exception:
+        try:
+            # Stariji Windows fallback.
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        except Exception:
+            try:
+                ctypes.windll.user32.SetProcessDPIAware()
+            except Exception:
+                pass
+
 import tkinter as tk
 from tkinter import ttk, messagebox, colorchooser, filedialog
 from datetime import date, datetime, timedelta
@@ -925,19 +944,6 @@ class App(tk.Tk):
 
     # Red malih dugmadi sa slovima š đ č ć ž (i velikim). Klik ubacuje slovo u polje u kojem ste zadnje pisali.
     # Radi bez obzira na tastaturu: korisno ako Windows tastatura nema ta slova (npr. engleski raspored).
-    def letters_bar(self, parent, target):
-        bar = tk.Frame(parent, bg=BG)
-        tk.Label(bar, text="Letters:", bg=BG, fg=TEXT, font=("Segoe UI", 9)).pack(side="left", padx=(0, 6))
-        for ch in "šđčćžŠĐČĆŽ":
-            def put(ch=ch):
-                field = target[0]
-                if field is not None:
-                    field.insert("insert", ch)
-                    field.focus_set()
-            tk.Button(bar, text=ch, command=put, bg="#f0d9ef", fg=TEXT, bd=0, width=2, cursor="hand2",
-                      font=("Segoe UI", 11, "bold"), activebackground=SEL).pack(side="left", padx=2)
-        return bar
-
     # Mali prozor za novi status osobe (npr. "Psychologist"): ime + da li se za njega upisuju razred
     # i odjeljenje. Poslije dodavanja poziva on_done(ime); parent je prozor iz kojeg je otvoren.
     def status_dialog(self, on_done, parent=None):
