@@ -424,6 +424,68 @@ class App(tk.Tk):
         with open(FILE, "w", encoding="utf-8") as f:
             json.dump(self.data, f, ensure_ascii=False, indent=2)
 
+    # Pravi sigurnosnu kopiju dnevnika i zakona/pravilnika u izabrani folder.
+    def backup_data(self):
+        folder = filedialog.askdirectory(title="Choose folder for backup", parent=self)
+        if not folder:
+            return
+        stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+        backup_dir = os.path.join(folder, f"Pedagog_Asistent_backup_{stamp}")
+        os.makedirs(backup_dir, exist_ok=True)
+
+        copied = []
+        for path in (FILE, LAWS_FILE):
+            if os.path.exists(path):
+                shutil.copy2(path, os.path.join(backup_dir, os.path.basename(path)))
+                copied.append(os.path.basename(path))
+
+        if copied:
+            messagebox.showinfo(
+                "Backup created",
+                "Backup je uspješno napravljen.\\n\\nLokacija:\\n" + backup_dir,
+                parent=self
+            )
+        else:
+            messagebox.showwarning("Backup", "Nema podataka za backup.", parent=self)
+
+    # Vraća dnevnik iz ranije sigurnosne kopije; prije toga čuva trenutni fajl.
+    def restore_data(self):
+        path = filedialog.askopenfilename(
+            title="Choose school_log.json backup",
+            filetypes=[("Pedagog Asistent data", "school_log.json"), ("JSON files", "*.json"), ("All files", "*.*")]
+        )
+        if not path:
+            return
+
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                restored = json.load(f)
+            if not isinstance(restored, dict) or "entries" not in restored:
+                raise ValueError("Selected file is not a valid Pedagog Asistent backup.")
+        except Exception as exc:
+            messagebox.showerror("Restore", f"Backup nije moguće učitati.\\n\\n{exc}", parent=self)
+            return
+
+        if not messagebox.askyesno(
+            "Restore backup",
+            "Ovo će zamijeniti trenutni dnevnik podacima iz backup-a.\\n\\nNastaviti?",
+            parent=self
+        ):
+            return
+
+        # Automatski sačuvaj trenutni dnevnik prije vraćanja starog.
+        if os.path.exists(FILE):
+            stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+            shutil.copy2(FILE, f"{FILE}.before_restore_{stamp}.bak")
+
+        self.data = restored
+        self.data.setdefault("reminders", [])
+        self.data.setdefault("statuses", dict(DEFAULT_STATUSES))
+        self.data.setdefault("trash", [])
+        self.save()
+        self.refresh()
+        messagebox.showinfo("Restore", "Dnevnik je uspješno vraćen iz backup-a.", parent=self)
+
     # Boje i izgled tabele (naslovi kolona, označeni red).
     def style_setup(self):
         s = ttk.Style(self)
@@ -498,6 +560,8 @@ class App(tk.Tk):
         self.btn(foot, "📄  End of day – save report as PDF", self.export_pdf, "#ffe6bb")
         self.btn(foot, "🔔 Reminders", self.open_reminders, "#f0d9ef")
         self.btn(foot, "🗑 Trash", self.open_trash, "#c4dfe5")
+        self.btn(foot, "💾 Backup", self.backup_data, "#cde9dc")
+        self.btn(foot, "↩ Restore", self.restore_data, "#e9ecce")
 
         # Mali podsjetnik na najvažnije prečice (cijela lista: F1)
         k = "Cmd" if sys.platform == "darwin" else "Ctrl"
